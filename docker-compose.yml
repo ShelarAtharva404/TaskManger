@@ -148,7 +148,7 @@ services:
 
   # ─── Alertmanager ─────────────────────────────────────────────────────────────
   alertmanager:
-    image: prom/alertmanager:v0.27.0
+    image: prom/alertmanager:v0.32.1
     container_name: taskmanager-alertmanager
     restart: unless-stopped
     ports:
