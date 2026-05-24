@@ -1,0 +1,37 @@
+env: staging
+replicaCount: 2
+
+envVars:
+  ASPNETCORE_ENVIRONMENT: Staging
+  ASPNETCORE_URLS: http://+:8080
+  DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "false"
+  MONGODB_DATABASE: taskmanager_staging
+  JWT_ISSUER: TaskManagerApp
+  JWT_AUDIENCE: TaskManagerApp
+  JWT_EXPIRATION_MINUTES: "60"
+
+ingress:
+  hosts:
+    - host: staging.taskmanager.yourdomain.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: taskmanager-staging-tls
+      hosts:
+        - staging.taskmanager.yourdomain.com
+
+resources:
+  requests:
+    cpu: "150m"
+    memory: "192Mi"
+  limits:
+    cpu: "750m"
+    memory: "384Mi"
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80

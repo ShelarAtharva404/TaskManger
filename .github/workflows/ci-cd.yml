@@ -1,0 +1,486 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        required: true
+        default: "staging"
+        type: choice
+        options: [staging, production]
+      skip_tests:
+        description: "Skip tests (emergency deploy only)"
+        type: boolean
+        default: false
+
+# Cancel in-progress runs on same branch
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/taskmanager-api
+  DOTNET_VERSION: "8.0.x"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
+  DOTNET_NOLOGO: true
+
+permissions:
+  contents: read
+
+jobs:
+  # ─── Code Quality & Security Scan ───────────────────────────────────────────
+  quality:
+    name: Code Quality
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Full history for SonarCloud
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
+          restore-keys: ${{ runner.os }}-nuget-
+
+      - name: Restore dependencies
+        run: dotnet restore src/TaskManagerApp/TaskManagerApp.csproj
+
+      - name: Check code formatting
+        run: dotnet format src/TaskManagerApp/TaskManagerApp.csproj --verify-no-changes --severity warn
+
+      - name: Build (strict)
+        run: |
+          dotnet build src/TaskManagerApp/TaskManagerApp.csproj \
+            --configuration Release \
+            --no-restore \
+            /warnaserror
+
+      - name: Security audit (NuGet vulnerabilities)
+        run: |
+          dotnet list src/TaskManagerApp/TaskManagerApp.csproj package --vulnerable --include-transitive 2>&1 | \
+            tee audit-results.txt
+          if grep -q "has the following vulnerable packages" audit-results.txt; then
+            echo "::error::Vulnerable NuGet packages found!"
+            cat audit-results.txt
+            exit 1
+          fi
+
+  # ─── Unit & Integration Tests ────────────────────────────────────────────────
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    needs: [quality]
+    if: ${{ !inputs.skip_tests }}
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: write
+
+    services:
+      mongodb:
+        image: mongo:7.0
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --eval 'db.adminCommand({ping: 1})'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
+
+      - name: Run tests with coverage
+        env:
+          MONGODB_URI: mongodb://localhost:27017
+          MONGODB_DATABASE: taskmanager_test
+          JWT_SECRET: test-secret-key-for-unit-tests-32chars
+        run: |
+          dotnet test tests/TaskManagerApp.Tests/TaskManagerApp.Tests.csproj \
+            --configuration Release \
+            --logger "trx;LogFileName=test-results.trx" \
+            --logger "console;verbosity=detailed" \
+            --results-directory ./test-results \
+            --collect:"XPlat Code Coverage" \
+            -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=cobertura
+
+      - name: Publish Test Results
+        uses: dorny/test-reporter@v1
+        if: always()
+        with:
+          name: Test Results
+          path: test-results/*.trx
+          reporter: dotnet-trx
+          fail-on-error: true
+
+      - name: Generate Coverage Report
+        uses: danielpalme/ReportGenerator-GitHub-Action@5
+        with:
+          reports: test-results/**/coverage.cobertura.xml
+          targetdir: coverage-report
+          reporttypes: HtmlInline;Cobertura;Badges
+
+      - name: Upload Coverage Report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage-report/
+
+      - name: Coverage Summary
+        uses: irongut/CodeCoverageSummary@v1.3.0
+        with:
+          filename: test-results/**/coverage.cobertura.xml
+          badge: true
+          fail_below_min: false
+          format: markdown
+          thresholds: "10 20"
+          output: both
+
+      - name: Add PR Coverage Comment
+        if: github.event_name == 'pull_request'
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          recreate: true
+          path: code-coverage-results.md
+
+  # ─── Container Security Scan ─────────────────────────────────────────────────
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    needs: [quality]
+    permissions:
+      contents: read
+      security-events: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image for scanning
+        run: |
+          docker build \
+            --target final \
+            --tag taskmanager-api:scan \
+            --file Dockerfile \
+            .
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: "taskmanager-api:scan"
+          format: "sarif"
+          output: "trivy-results.sarif"
+          severity: "CRITICAL,HIGH"
+          exit-code: "1"
+          ignore-unfixed: true
+
+      - name: Upload Trivy scan results to GitHub Security
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy-results.sarif
+
+      - name: Run Hadolint (Dockerfile linting)
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+          failure-threshold: error
+
+  # ─── Build & Push Container Image ────────────────────────────────────────────
+  build-push:
+    name: Build & Push Image
+    runs-on: ubuntu-latest
+    needs: [quality, test, security-scan]
+    if: ${{ always() && needs.quality.result == 'success' && needs.security-scan.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write  # OIDC for keyless signing
+
+    outputs:
+      image-digest: ${{ steps.build.outputs.digest }}
+      image-tag: ${{ steps.meta.outputs.tags }}
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set version
+        id: version
+        run: |
+          VERSION=$(date +'%Y%m%d')-${GITHUB_SHA::8}
+          echo "version=${VERSION}" >> $GITHUB_OUTPUT
+          echo "Version: ${VERSION}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+        with:
+          install: true
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=sha,prefix={{branch}}-
+            type=raw,value=${{ steps.version.outputs.version }}
+            type=raw,value=latest,enable={{is_default_branch}}
+          labels: |
+            org.opencontainers.image.title=TaskManager API
+            org.opencontainers.image.description=Production-grade ASP.NET Core Task Manager
+            org.opencontainers.image.vendor=DevOps Student
+            com.taskmanager.version=${{ steps.version.outputs.version }}
+
+      - name: Build and push Docker image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          target: final
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          platforms: linux/amd64,linux/arm64
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: true
+          sbom: true
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign image with Cosign (keyless OIDC)
+        run: |
+          cosign sign --yes \
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+
+      - name: Generate SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+          format: spdx-json
+          output-file: sbom.spdx.json
+
+      - name: Upload SBOM as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom.spdx.json
+
+  # ─── Deploy to Staging ────────────────────────────────────────────────────────
+  deploy-staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    needs: [build-push]
+    if: github.ref == 'refs/heads/develop' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'staging')
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: staging
+      url: https://staging.taskmanager.yourdomain.com
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN_STAGING }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Update kubeconfig
+        run: |
+          aws eks update-kubeconfig \
+            --region ${{ secrets.AWS_REGION }} \
+            --name taskmanager-staging
+
+      - name: Deploy with Helm
+        run: |
+          helm upgrade --install taskmanager-staging ./infra/helm/taskmanager \
+            --namespace taskmanager-staging \
+            --create-namespace \
+            --set image.tag=${{ needs.build-push.outputs.version }} \
+            --set image.repository=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }} \
+            --set env=staging \
+            --set replicaCount=2 \
+            --set mongodb.uri=${{ secrets.MONGODB_URI_STAGING }} \
+            --set jwt.secret=${{ secrets.JWT_SECRET_STAGING }} \
+            --values infra/helm/taskmanager/values-staging.yaml \
+            --timeout 5m \
+            --atomic \
+            --wait
+
+      - name: Verify deployment
+        run: |
+          kubectl rollout status deployment/taskmanager-staging \
+            --namespace taskmanager-staging \
+            --timeout=5m
+
+      - name: Run smoke tests
+        run: |
+          STAGING_URL="https://staging.taskmanager.yourdomain.com"
+          # Health check
+          curl -f "${STAGING_URL}/health" || exit 1
+          # Version check
+          curl -f "${STAGING_URL}/api/system/version" || exit 1
+          echo "✅ Smoke tests passed"
+
+      - name: Notify Slack on success
+        if: success()
+        uses: slackapi/slack-github-action@v1.27.0
+        with:
+          payload: |
+            {
+              "text": "✅ Deployed to *Staging* — version `${{ needs.build-push.outputs.version }}`",
+              "blocks": [
+                {
+                  "type": "section",
+                  "text": { "type": "mrkdwn", "text": "✅ *Staging Deploy Successful*\n*Version:* `${{ needs.build-push.outputs.version }}`\n*Commit:* `${{ github.sha }}`\n*By:* ${{ github.actor }}" }
+                }
+              ]
+            }
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK
+
+  # ─── Deploy to Production ─────────────────────────────────────────────────────
+  deploy-production:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    needs: [build-push]
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'production')
+    permissions:
+      contents: write
+      id-token: write
+    environment:
+      name: production
+      url: https://taskmanager.yourdomain.com
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN_PROD }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Update kubeconfig
+        run: |
+          aws eks update-kubeconfig \
+            --region ${{ secrets.AWS_REGION }} \
+            --name taskmanager-production
+
+      - name: Deploy with Helm (Blue-Green)
+        run: |
+          helm upgrade --install taskmanager ./infra/helm/taskmanager \
+            --namespace taskmanager \
+            --create-namespace \
+            --set image.tag=${{ needs.build-push.outputs.version }} \
+            --set image.repository=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }} \
+            --set env=production \
+            --set replicaCount=3 \
+            --set mongodb.uri=${{ secrets.MONGODB_URI_PROD }} \
+            --set jwt.secret=${{ secrets.JWT_SECRET_PROD }} \
+            --values infra/helm/taskmanager/values-production.yaml \
+            --timeout 10m \
+            --atomic \
+            --wait
+
+      - name: Verify production deployment
+        run: |
+          kubectl rollout status deployment/taskmanager \
+            --namespace taskmanager \
+            --timeout=10m
+
+      - name: Production smoke tests
+        run: |
+          PROD_URL="https://taskmanager.yourdomain.com"
+          for i in {1..3}; do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "${PROD_URL}/health/live")
+            if [ "$STATUS" = "200" ]; then
+              echo "✅ Health check passed (attempt $i)"
+              break
+            fi
+            echo "⚠️ Health check attempt $i failed, status: $STATUS"
+            sleep 10
+          done
+
+      - name: Download SBOM artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: sbom
+          path: .
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.build-push.outputs.version }}
+          name: Release ${{ needs.build-push.outputs.version }}
+          body: |
+            ## Release ${{ needs.build-push.outputs.version }}
+            
+            **Image:** `${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.build-push.outputs.version }}`
+            **Digest:** `${{ needs.build-push.outputs.image-digest }}`
+            
+            ### Changes
+            ${{ github.event.head_commit.message }}
+          generate_release_notes: true
+          files: sbom.spdx.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Notify Slack on success
+        if: success()
+        uses: slackapi/slack-github-action@v1.27.0
+        with:
+          payload: |
+            {"text": "🚀 *Production Deploy Successful* — v`${{ needs.build-push.outputs.version }}`"}
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK
+
+      - name: Rollback on failure
+        if: failure()
+        run: |
+          echo "❌ Production deployment failed! Rolling back..."
+          helm rollback taskmanager --namespace taskmanager
+          echo "Rollback completed"

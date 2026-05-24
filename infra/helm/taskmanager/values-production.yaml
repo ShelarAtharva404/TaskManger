@@ -1,0 +1,37 @@
+env: production
+replicaCount: 3
+
+envVars:
+  ASPNETCORE_ENVIRONMENT: Production
+  ASPNETCORE_URLS: http://+:8080
+  DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "false"
+  MONGODB_DATABASE: taskmanager
+  JWT_ISSUER: TaskManagerApp
+  JWT_AUDIENCE: TaskManagerApp
+  JWT_EXPIRATION_MINUTES: "60"
+
+ingress:
+  hosts:
+    - host: taskmanager.yourdomain.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: taskmanager-tls
+      hosts:
+        - taskmanager.yourdomain.com
+
+resources:
+  requests:
+    cpu: "250m"
+    memory: "256Mi"
+  limits:
+    cpu: "1000m"
+    memory: "512Mi"
+
+autoscaling:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80

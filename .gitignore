@@ -1,0 +1,47 @@
+## .gitignore
+
+# Build outputs
+bin/
+obj/
+out/
+
+# dotnet
+*.user
+*.suo
+.vs/
+.vscode/settings.json
+*.ncrunchproject
+.nuget/
+
+# Secrets - NEVER commit these
+.env
+.env.*
+!.env.example
+**/appsettings.Development.json
+**/appsettings.Local.json
+**/secrets.json
+
+# Terraform
+**/.terraform/
+*.tfstate
+*.tfstate.backup
+*.tfstate.*.backup
+.terraform.lock.hcl
+*.tfvars
+!*.tfvars.example
+
+# Logs
+logs/
+*.log
+test-results/
+coverage/
+coverage-report/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+*.swp
+*~

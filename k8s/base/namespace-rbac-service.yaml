@@ -1,0 +1,179 @@
+## ─── Namespace ────────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: taskmanager
+  labels:
+    app.kubernetes.io/name: taskmanager
+    environment: production
+    # Enable Pod Security Standards
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn:    restricted
+---
+## ─── Service Account ──────────────────────────────────────────────────────────
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: taskmanager-sa
+  namespace: taskmanager
+  annotations:
+    # IRSA - link to AWS IAM role for Secrets Manager access
+    eks.amazonaws.com/role-arn: arn:aws:iam::ACCOUNT_ID:role/taskmanager-sa-role
+---
+## ─── ClusterRole for metrics ──────────────────────────────────────────────────
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: taskmanager-role
+  namespace: taskmanager
+rules:
+  - apiGroups: [""]
+    resources: [pods, services, endpoints]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: taskmanager-rolebinding
+  namespace: taskmanager
+subjects:
+  - kind: ServiceAccount
+    name: taskmanager-sa
+    namespace: taskmanager
+roleRef:
+  kind: Role
+  name: taskmanager-role
+  apiGroup: rbac.authorization.k8s.io
+---
+## ─── ConfigMap ────────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: taskmanager-config
+  namespace: taskmanager
+data:
+  ASPNETCORE_ENVIRONMENT:  "Production"
+  ASPNETCORE_URLS:         "http://+:8080"
+  DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "false"
+  SEQ_URL:                 "http://seq.monitoring.svc.cluster.local:5341"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.monitoring.svc.cluster.local:4317"
+---
+## ─── Network Policy ───────────────────────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: taskmanager-netpol
+  namespace: taskmanager
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: taskmanager
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Allow from ingress controller
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - port: 8080
+    # Allow Prometheus scraping from monitoring namespace
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: 8080
+  egress:
+    # Allow DNS
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # Allow MongoDB Atlas (internet)
+    - ports:
+        - port: 27017
+        - port: 443
+    # Allow OTel collector
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: 4317
+        - port: 5341
+---
+## ─── Service ──────────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Service
+metadata:
+  name: taskmanager
+  namespace: taskmanager
+  labels:
+    app.kubernetes.io/name: taskmanager
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port:   "8080"
+    prometheus.io/path:   "/metrics"
+spec:
+  selector:
+    app.kubernetes.io/name: taskmanager
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: 8080
+  type: ClusterIP
+---
+## ─── Ingress ──────────────────────────────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: taskmanager
+  namespace: taskmanager
+  annotations:
+    kubernetes.io/ingress.class: nginx
+    nginx.ingress.kubernetes.io/ssl-redirect:     "true"
+    nginx.ingress.kubernetes.io/use-regex:        "true"
+    nginx.ingress.kubernetes.io/proxy-body-size:  "10m"
+    nginx.ingress.kubernetes.io/rate-limit:       "100"
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: "10"
+    nginx.ingress.kubernetes.io/proxy-read-timeout:    "60"
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  tls:
+    - hosts: [taskmanager.yourdomain.com]
+      secretName: taskmanager-tls
+  rules:
+    - host: taskmanager.yourdomain.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: taskmanager
+                port:
+                  number: 80
+---
+## ─── ServiceMonitor (Prometheus Operator) ────────────────────────────────────
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: taskmanager
+  namespace: taskmanager
+  labels:
+    app.kubernetes.io/name: taskmanager
+    release: prometheus  # must match Prometheus Operator selector
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: taskmanager
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s

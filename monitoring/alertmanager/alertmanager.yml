@@ -1,0 +1,98 @@
+global:
+  resolve_timeout: 5m
+  slack_api_url: "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"
+  pagerduty_url: "https://events.pagerduty.com/v2/enqueue"
+
+templates:
+  - "/etc/alertmanager/templates/*.tmpl"
+
+route:
+  receiver: slack-default
+  group_by: [alertname, cluster, namespace]
+  group_wait:      30s
+  group_interval:  5m
+  repeat_interval: 4h
+
+  routes:
+    # Critical + pager → PagerDuty
+    - matchers:
+        - severity = "critical"
+        - pager = "true"
+      receiver: pagerduty-critical
+      continue: true  # Also notify Slack
+
+    # All critical → Slack critical channel
+    - matchers:
+        - severity = "critical"
+      receiver: slack-critical
+      group_wait: 10s
+
+    # Warnings → Slack warnings channel
+    - matchers:
+        - severity = "warning"
+      receiver: slack-warnings
+
+    # SLO alerts → dedicated channel
+    - matchers:
+        - slo =~ ".+"
+      receiver: slack-slo
+
+receivers:
+  - name: slack-default
+    slack_configs:
+      - channel: "#alerts"
+        send_resolved: true
+        title: "{{ .GroupLabels.alertname }}"
+        text: |
+          {{ range .Alerts }}
+            *Alert:* {{ .Annotations.summary }}
+            *Description:* {{ .Annotations.description }}
+            *Severity:* {{ .Labels.severity }}
+            *Status:* {{ .Status }}
+          {{ end }}
+
+  - name: slack-critical
+    slack_configs:
+      - channel: "#alerts-critical"
+        send_resolved: true
+        color: "{{ if eq .Status \"firing\" }}danger{{ else }}good{{ end }}"
+        title: "🔴 CRITICAL: {{ .GroupLabels.alertname }}"
+        text: |
+          {{ range .Alerts }}
+          *Summary:* {{ .Annotations.summary }}
+          *Details:* {{ .Annotations.description }}
+          {{ if .Annotations.runbook }}*Runbook:* <{{ .Annotations.runbook }}|Click here>{{ end }}
+          {{ if .Annotations.dashboard }}*Dashboard:* <{{ .Annotations.dashboard }}|Grafana>{{ end }}
+          {{ end }}
+
+  - name: slack-warnings
+    slack_configs:
+      - channel: "#alerts-warnings"
+        send_resolved: true
+        color: "warning"
+        title: "⚠️ WARNING: {{ .GroupLabels.alertname }}"
+
+  - name: slack-slo
+    slack_configs:
+      - channel: "#slo-alerts"
+        send_resolved: true
+        title: "📊 SLO Alert: {{ .GroupLabels.alertname }}"
+
+  - name: pagerduty-critical
+    pagerduty_configs:
+      - routing_key: "${PAGERDUTY_INTEGRATION_KEY}"
+        severity: critical
+        description: "{{ .CommonAnnotations.summary }}"
+        details:
+          firing: "{{ .Alerts.Firing | len }}"
+          resolved: "{{ .Alerts.Resolved | len }}"
+          description: "{{ .CommonAnnotations.description }}"
+          runbook: "{{ .CommonAnnotations.runbook }}"
+
+inhibit_rules:
+  # If the API is down, suppress latency/error-rate alerts
+  - source_matchers:
+      - alertname = "APIDown"
+    target_matchers:
+      - alertname =~ "HighErrorRate|HighResponseLatency"
+    equal: [instance]

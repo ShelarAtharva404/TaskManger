@@ -1,0 +1,16 @@
+apiVersion: v2
+name: taskmanager
+description: Production-grade ASP.NET Core Task Manager with MongoDB Atlas
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+keywords:
+  - dotnet
+  - aspnetcore
+  - taskmanager
+  - mongodb
+maintainers:
+  - name: DevOps Student
+    email: devops@example.com
+sources:
+  - https://github.com/yourusername/taskmanager

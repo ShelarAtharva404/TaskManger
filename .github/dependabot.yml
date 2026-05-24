@@ -1,0 +1,107 @@
+version: 2
+
+updates:
+  # NuGet (.NET application)
+  - package-ecosystem: nuget
+    directory: /src/TaskManagerApp
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: "UTC"
+    open-pull-requests-limit: 10
+    labels:
+      - dependencies
+      - dotnet
+    groups:
+      microsoft:
+        patterns: ["Microsoft.*", "System.*"]
+      opentelemetry:
+        patterns: ["OpenTelemetry*"]
+      serilog:
+        patterns: ["Serilog*"]
+
+  # NuGet (.NET tests)
+  - package-ecosystem: nuget
+    directory: /tests/TaskManagerApp.Tests
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:15"
+      timezone: "UTC"
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+      - dotnet
+      - tests
+    groups:
+      test-dependencies:
+        patterns:
+          - "xunit*"
+          - "Microsoft.NET.Test.Sdk"
+          - "Microsoft.AspNetCore.Mvc.Testing"
+          - "coverlet.collector"
+          - "AutoFixture*"
+
+  # Dockerfile base images
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:30"
+      timezone: "UTC"
+    labels:
+      - dependencies
+      - docker
+
+  # Docker Compose service images
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:45"
+      timezone: "UTC"
+    labels:
+      - dependencies
+      - docker
+
+  # GitHub Actions
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "07:00"
+      timezone: "UTC"
+    labels:
+      - dependencies
+      - github-actions
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Helm chart dependencies and referenced images
+  - package-ecosystem: helm
+    directory: /infra/helm/taskmanager
+    schedule:
+      interval: weekly
+      day: monday
+      time: "07:15"
+      timezone: "UTC"
+    labels:
+      - dependencies
+      - helm
+
+  # Terraform modules and providers
+  - package-ecosystem: terraform
+    directory: /infra/terraform
+    schedule:
+      interval: weekly
+      day: monday
+      time: "07:30"
+      timezone: "UTC"
+    labels:
+      - dependencies
+      - terraform

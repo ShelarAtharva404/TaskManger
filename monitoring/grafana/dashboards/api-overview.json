@@ -1,0 +1,139 @@
+{
+  "uid": "taskmanager-api",
+  "title": "TaskManager API - Overview",
+  "description": "Real-time metrics for the TaskManager ASP.NET Core API",
+  "tags": ["taskmanager", "api", "dotnet"],
+  "timezone": "browser",
+  "refresh": "30s",
+  "schemaVersion": 38,
+  "time": { "from": "now-1h", "to": "now" },
+  "panels": [
+    {
+      "id": 1, "gridPos": {"h": 4, "w": 4, "x": 0, "y": 0},
+      "title": "Request Rate (req/s)",
+      "type": "stat",
+      "datasource": { "uid": "prometheus" },
+      "targets": [{
+        "expr": "sum(rate(http_requests_received_total{job=\"taskmanager-api\"}[5m]))",
+        "legendFormat": "req/s"
+      }],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background", "graphMode": "area" },
+      "fieldConfig": { "defaults": { "color": { "mode": "thresholds" }, "thresholds": { "steps": [{"color": "green"}, {"color": "yellow", "value": 50}, {"color": "red", "value": 100}] }, "unit": "reqps" } }
+    },
+    {
+      "id": 2, "gridPos": {"h": 4, "w": 4, "x": 4, "y": 0},
+      "title": "Error Rate",
+      "type": "stat",
+      "datasource": { "uid": "prometheus" },
+      "targets": [{
+        "expr": "sum(rate(http_requests_received_total{job=\"taskmanager-api\",code=~\"5..\"}[5m])) / sum(rate(http_requests_received_total{job=\"taskmanager-api\"}[5m]))",
+        "legendFormat": "error rate"
+      }],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background" },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "thresholds": { "steps": [{"color": "green"}, {"color": "yellow", "value": 0.01}, {"color": "red", "value": 0.05}] } } }
+    },
+    {
+      "id": 3, "gridPos": {"h": 4, "w": 4, "x": 8, "y": 0},
+      "title": "p95 Latency",
+      "type": "stat",
+      "datasource": { "uid": "prometheus" },
+      "targets": [{
+        "expr": "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{job=\"taskmanager-api\"}[5m])) by (le))",
+        "legendFormat": "p95"
+      }],
+      "fieldConfig": { "defaults": { "unit": "s", "thresholds": { "steps": [{"color": "green"}, {"color": "yellow", "value": 0.5}, {"color": "red", "value": 1.0}] } } }
+    },
+    {
+      "id": 4, "gridPos": {"h": 4, "w": 4, "x": 12, "y": 0},
+      "title": "Active Pods",
+      "type": "stat",
+      "datasource": { "uid": "prometheus" },
+      "targets": [{
+        "expr": "count(up{job=\"taskmanager-api\"} == 1)",
+        "legendFormat": "pods"
+      }],
+      "fieldConfig": { "defaults": { "thresholds": { "steps": [{"color": "red"}, {"color": "yellow", "value": 1}, {"color": "green", "value": 2}] } } }
+    },
+    {
+      "id": 5, "gridPos": {"h": 4, "w": 4, "x": 16, "y": 0},
+      "title": "Availability (1h)",
+      "type": "stat",
+      "datasource": { "uid": "prometheus" },
+      "targets": [{
+        "expr": "avg_over_time(up{job=\"taskmanager-api\"}[1h]) * 100",
+        "legendFormat": "availability"
+      }],
+      "fieldConfig": { "defaults": { "unit": "percent", "min": 99, "max": 100, "thresholds": { "steps": [{"color": "red"}, {"color": "yellow", "value": 99.5}, {"color": "green", "value": 99.9}] } } }
+    },
+    {
+      "id": 6, "gridPos": {"h": 4, "w": 4, "x": 20, "y": 0},
+      "title": "GC Collections/s",
+      "type": "stat",
+      "datasource": { "uid": "prometheus" },
+      "targets": [{
+        "expr": "sum(rate(dotnet_gc_collections_total{job=\"taskmanager-api\"}[5m]))",
+        "legendFormat": "gc/s"
+      }],
+      "fieldConfig": { "defaults": { "unit": "short" } }
+    },
+    {
+      "id": 10, "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
+      "title": "Request Rate by Status Code",
+      "type": "timeseries",
+      "datasource": { "uid": "prometheus" },
+      "targets": [
+        { "expr": "sum(rate(http_requests_received_total{job=\"taskmanager-api\",code=~\"2..\"}[1m]))", "legendFormat": "2xx Success" },
+        { "expr": "sum(rate(http_requests_received_total{job=\"taskmanager-api\",code=~\"4..\"}[1m]))", "legendFormat": "4xx Client Error" },
+        { "expr": "sum(rate(http_requests_received_total{job=\"taskmanager-api\",code=~\"5..\"}[1m]))", "legendFormat": "5xx Server Error" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "lineWidth": 2 } }, "overrides": [{"matcher": {"id": "byName", "options": "5xx Server Error"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}}]}, {"matcher": {"id": "byName", "options": "2xx Success"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "green"}}]}] }
+    },
+    {
+      "id": 11, "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
+      "title": "Latency Percentiles",
+      "type": "timeseries",
+      "datasource": { "uid": "prometheus" },
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum(rate(http_request_duration_seconds_bucket{job=\"taskmanager-api\"}[5m])) by (le))", "legendFormat": "p50" },
+        { "expr": "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{job=\"taskmanager-api\"}[5m])) by (le))", "legendFormat": "p95" },
+        { "expr": "histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket{job=\"taskmanager-api\"}[5m])) by (le))", "legendFormat": "p99" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "lineWidth": 2 } } }
+    },
+    {
+      "id": 12, "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
+      "title": "CPU Usage by Pod",
+      "type": "timeseries",
+      "datasource": { "uid": "prometheus" },
+      "targets": [{
+        "expr": "sum(rate(container_cpu_usage_seconds_total{namespace=\"taskmanager\",container=\"taskmanager\"}[5m])) by (pod)",
+        "legendFormat": "{{ pod }}"
+      }],
+      "fieldConfig": { "defaults": { "unit": "cores" } }
+    },
+    {
+      "id": 13, "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
+      "title": "Memory Usage by Pod",
+      "type": "timeseries",
+      "datasource": { "uid": "prometheus" },
+      "targets": [{
+        "expr": "sum(container_memory_working_set_bytes{namespace=\"taskmanager\",container=\"taskmanager\"}) by (pod)",
+        "legendFormat": "{{ pod }}"
+      }],
+      "fieldConfig": { "defaults": { "unit": "bytes" } }
+    },
+    {
+      "id": 14, "gridPos": {"h": 8, "w": 24, "x": 0, "y": 20},
+      "title": "Top 10 Slowest Endpoints (p95)",
+      "type": "table",
+      "datasource": { "uid": "prometheus" },
+      "targets": [{
+        "expr": "topk(10, histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{job=\"taskmanager-api\"}[10m])) by (le, route, method)))",
+        "legendFormat": "{{ method }} {{ route }}",
+        "instant": true
+      }],
+      "transformations": [{ "id": "sortBy", "options": { "fields": [{ "displayName": "Value", "desc": true }] } }],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    }
+  ]
+}
