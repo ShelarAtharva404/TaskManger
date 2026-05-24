@@ -28,7 +28,7 @@ RUN dotnet test \
     --collect:"XPlat Code Coverage" || true
 
 # ─── Stage 4: Runtime ─────────────────────────────────────────────────────────
-FROM mcr.microsoft.com/dotnet/aspnet:8.0-alpine AS final
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-alpine AS final
 
 # Security: run as non-root
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
