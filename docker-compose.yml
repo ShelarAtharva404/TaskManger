@@ -179,7 +179,7 @@ services:
 
   # ─── Seq (Structured Log Viewer) ─────────────────────────────────────────────
   seq:
-    image: datalust/seq:2024.3
+    image: datalust/seq:2025.2
     container_name: taskmanager-seq
     restart: unless-stopped
     ports:
